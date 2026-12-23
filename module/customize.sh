@@ -20,26 +20,18 @@ else abort "ERROR: unreachable: ${ARCH}"; fi
 
 set_perm_recursive "$MODPATH/bin" 0 0 0755 0777
 
+# Reject empty or malformed package names before package operations.
+case "$PKG_NAME" in
+	""|.*|*.|*..*|*[!a-zA-Z0-9_.]*) abort "ERROR: Invalid package name: $PKG_NAME" ;;
+	*.*) ;;
+	*) abort "ERROR: Invalid package name: $PKG_NAME" ;;
+esac
+
 umount_all
 
-IS_SYSTEM_APP=false
-UPDATED_SYSTEM_APP=false
-if ! OP=$(dumpsys package "$PKG_NAME") || [ -z "$OP" ]; then
-	if pmex install-existing "$PKG_NAME" >/dev/null 2>&1; then
-		pmex uninstall-system-updates "$PKG_NAME" >/dev/null 2>&1
-		IS_SYSTEM_APP=true
-	fi
-else
-	PKG_FLAGS=$(echo "$OP" | grep -m1 pkgFlags)
-	if echo "$PKG_FLAGS" | grep -Fq ' SYSTEM '; then
-		IS_SYSTEM_APP=true
-		if echo "$PKG_FLAGS" | grep -Fq ' UPDATED_SYSTEM_APP '; then
-			UPDATED_SYSTEM_APP=true
-			ui_print "* $PKG_NAME is an updated system app"
-		else
-			ui_print "* $PKG_NAME is a system app"
-		fi
-	fi
+# Never use uninstall-system-updates: older Android versions reset all system apps.
+if ! get_basepath >/dev/null 2>&1; then
+	pmex install-existing "$PKG_NAME" >/dev/null 2>&1 || :
 fi
 
 INS=true
@@ -67,7 +59,7 @@ install() {
 	settings put global package_verifier_enable 0
 
 	SZ=$(stat -c "%s" "$MODPATH"/stock/*.apk | awk '{sum += $0} END {print sum}')
-	for IT in 1 2; do
+	for IT in 1; do
 		ui_print "* Updating $PKG_NAME to $PKG_VER"
 		if ! SES=$(pmex install-create --user 0 -i com.android.vending -r -S "$SZ"); then
 			ui_print "ERROR: install-create failed"
@@ -78,59 +70,26 @@ install() {
 
 		for apki in "$MODPATH/stock"/*.apk; do
 			set_perm "${apki}" 1000 1000 644 u:object_r:apk_data_file:s0
-			if ! op=$(pmex install-write -S "$SZ" "$SES" "$(basename "${apki}")" "${apki}"); then
+			if ! op=$(pmex install-write -S "$(stat -c "%s" "$apki")" "$SES" "$(basename "${apki}")" "${apki}"); then
 				ui_print "ERROR: install-write failed"
 				install_err="$op"
 				break
 			fi
 		done
-		if [ "$install_err" ]; then break; fi
+		if [ "$install_err" ]; then
+			pmex install-abandon "$SES" >/dev/null 2>&1 || :
+			break
+		fi
 
 		if ! op=$(pmex install-commit "$SES"); then
 			ui_print "$op"
-			if echo "$op" | grep -q -e INSTALL_FAILED_VERSION_DOWNGRADE -e INSTALL_FAILED_UPDATE_INCOMPATIBLE -e INSTALL_FAILED_DUPLICATE; then
-				if [ "$IS_SYSTEM_APP" = true ] && [ "$UPDATED_SYSTEM_APP" = false ]; then
-					if ! BASEPATH=$(get_basepath); then
-						install_err="ERROR: basepath failed."
-						break
-					fi
-					ui_print "* Debloating $BASEPATH"
-
-					mkdir -p /data/adb/rvhc/empty /data/adb/post-fs-data.d
-					chcon u:object_r:system_file:s0 /data/adb/rvhc/empty
-					P="/data/adb/post-fs-data.d/$PKG_NAME-uninstall.sh"
-					echo "mount -o bind /data/adb/rvhc/empty ${BASEPATH}" >"$P"
-					chmod +x "$P"
-
-					ui_print "* Created the uninstall script."
-					ui_print ""
-					ui_print "* Reboot and reflash the module!"
-					install_err=" "
-					break
-				fi
-
-				if [ "$UPDATED_SYSTEM_APP" = true ]; then
-					ui_print "* Uninstalling updated system app..."
-					if ! op=$(pmex uninstall-system-updates "$PKG_NAME" 2>&1); then
-						ui_print "$op"
-					else
-						UPDATED_SYSTEM_APP=false
-					fi
-				else
-					ui_print "* Uninstalling user app..."
-					if ! op=$(pmex uninstall --user 0 "$PKG_NAME"); then
-						ui_print "$op"
-					fi
-				fi
-
-				if [ $IT = 2 ]; then
-					install_err="ERROR: uninstall failed."
-					break
-				fi
-				continue
-			fi
-			ui_print "ERROR: install-commit failed"
-			install_err="$op"
+			case "$op" in
+				*INSTALL_FAILED_VERSION_DOWNGRADE*) install_err="ERROR: Installed app is newer than module." ;;
+				*INSTALL_FAILED_UPDATE_INCOMPATIBLE*) install_err="ERROR: APK signature mismatch." ;;
+				*INSTALL_FAILED_DUPLICATE*) install_err="ERROR: Package installation conflict." ;;
+				*) install_err="ERROR: APK installation failed: $op" ;;
+			esac
+			pmex install-abandon "$SES" >/dev/null 2>&1 || :
 			break
 		fi
 		if BASEPATH=$(get_basepath); then
