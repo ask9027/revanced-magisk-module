@@ -16,6 +16,8 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube"
 uptodown-dlurl = "https://youtube.en.uptodown.com/android"
 archive-dlurl = "https://archive.org/download/jhc-apks/apks/com.google.android.youtube"
 
+enable-update-checks = true
+
 included-patches = "'Remove player controls background'"
 excluded-patches = "'Spoof video streams'"
 patcher-args = "-e 'Change header' -Oheader='premium*header'"
